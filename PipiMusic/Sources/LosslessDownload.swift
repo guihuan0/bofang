@@ -39,12 +39,18 @@ enum LosslessDownload {
         request.setValue("bytes=0-15", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.setValue(PipiClient.USER_AGENT, forHTTPHeaderField: "User-Agent")
+        let allowedExts: Set<String> = ["mp3", "m4a", "flac", "wav", "aac", "ogg"]
         guard let (data, response) = fetch(request, session: session),
               [200, 206].contains(response.statusCode),
               !data.isEmpty,
-              (quality != "flac" || data.starts(with: [0x66, 0x4c, 0x61, 0x43])),
               let url = response.url, url.scheme == "https",
               let host = url.host, host == "kuwo.cn" || host.hasSuffix(".kuwo.cn") else { return nil }
+        if quality == "flac" {
+            guard data.starts(with: [0x66, 0x4c, 0x61, 0x43]) else { return nil }
+        } else {
+            let ext = url.pathExtension.lowercased()
+            if !ext.isEmpty && !allowedExts.contains(ext) { return nil }
+        }
         return url
     }
 

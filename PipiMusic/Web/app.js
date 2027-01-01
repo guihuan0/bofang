@@ -418,6 +418,17 @@
     const act = document.createElement('div');
     act.className = 'act';
 
+    const share = document.createElement('button');
+    share.className = 'icon-btn share';
+    share.title = '分享文件';
+    share.setAttribute('aria-label', '分享 ' + (f.title || f.name));
+    share.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3v12M8 7l4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>';
+    share.addEventListener('click', (e) => {
+      e.stopPropagation();
+      shareDownload(f.name);
+    });
+    act.appendChild(share);
+
     const del = document.createElement('button');
     del.className = 'icon-btn';
     del.title = '永久删除下载';
@@ -654,14 +665,19 @@
       .catch((error) => toast('删除失败：' + error.message, true));
   }
 
+  function shareDownload(name) {
+    postJSON('/api/download/open', { name: name || '' })
+      .then((res) => {
+        if (!res.ok) toast(res.error || '无法分享', true);
+      })
+      .catch((error) => toast('分享失败：' + error.message, true));
+  }
+
   const elDlOpen = $('#dlOpenFolder');
   if (elDlOpen) {
     elDlOpen.addEventListener('click', () => {
-      fetch('/api/download/open', { method: 'POST' })
-        .then((r) => r.json())
-        .then((res) => {
-          if (!res.ok) toast('打不开文件夹', true);
-        });
+      const localName = state.current && state.current.local ? state.current.local : '';
+      shareDownload(localName);
     });
   }
 

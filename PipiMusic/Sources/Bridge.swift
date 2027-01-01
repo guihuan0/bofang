@@ -13,6 +13,8 @@ final class Bridge: NSObject, WKScriptMessageHandler {
     private let mediaQueue = DispatchQueue(label: "pipi.media", qos: .userInitiated, attributes: .concurrent)
     private let lock = NSLock()
     var onAppearance: ((String) -> Void)?
+    var onShareFiles: (([URL]) -> Void)?
+    var onSharePicker: (([URL]) -> Void)?
     private lazy var player = NativePlayer { [weak self] event, payload in
         guard let self = self, let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
@@ -33,7 +35,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
               let cmd = body["cmd"] as? String else { return }
 
         let args = body["args"] as? [Any] ?? []
-        if cmd.hasPrefix("audio") || cmd == "appearance" {
+        if cmd.hasPrefix("audio") || cmd == "appearance" || cmd == "shareDownload" {
             DispatchQueue.main.async { [weak self] in self?.handlePlayer(reqId, cmd, args) }
             return
         }
@@ -49,6 +51,9 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         case "appearance":
             let mode = args.first as? String ?? "system"
             if ["system", "light", "dark"].contains(mode) { onAppearance?(mode) }
+        case "shareDownload":
+            handleShare(reqId, args)
+            return
         case "audioLoad":
             let item = args.first as? [String: Any] ?? [:]
             let local = item["local"] as? String ?? ""
@@ -74,6 +79,40 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         case "audioLoop": player.setLoop(value?.boolValue ?? false)
         case "audioVolume": player.setVolume(value?.floatValue ?? 1)
         default: break
+        }
+        reply(reqId, ok: true, ["ok": true])
+    }
+
+    private func handleShare(_ reqId: Int, _ args: [Any]) {
+        let name = argStr(args, 0)
+        if !name.isEmpty {
+            guard let file = localFileURL(name: name) else {
+                reply(reqId, ok: false, "文件不存在")
+                return
+            }
+            onShareFiles?([file])
+            reply(reqId, ok: true, ["ok": true])
+            return
+        }
+        let dir = downloadsDir
+        let audioExt: Set<String> = ["mp3", "m4a", "flac", "wav", "aac", "ogg"]
+        let files = ((try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles])) ?? [])
+            .filter { audioExt.contains($0.pathExtension.lowercased()) }
+            .sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a > b
+            }
+        guard !files.isEmpty else {
+            reply(reqId, ok: false, "还没有可分享的已下载歌曲")
+            return
+        }
+        if files.count == 1 {
+            onShareFiles?([files[0]])
+        } else {
+            onSharePicker?(files)
         }
         reply(reqId, ok: true, ["ok": true])
     }
@@ -169,7 +208,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
                 let client = ClientPool.shared.client(source)
                 var hit: SongItem?
                 for kw in searchQueries(for: client.source.id, title: title, artist: artist) {
-                    let items = try client.search(kw, limit: 12)
+                    guard let items = try? client.search(kw, limit: 12), !items.isEmpty else { continue }
                     if let best = pickBest(items, title: title, artist: artist) {
                         hit = best
                         break
@@ -277,7 +316,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         let client = ClientPool.shared.client(source)
         var best: SongItem?
         for kw in searchQueries(for: client.source.id, title: title, artist: artist) {
-            let items = try client.search(kw, limit: 12)
+            guard let items = try? client.search(kw, limit: 12), !items.isEmpty else { continue }
             if let hit = pickBest(items, title: title, artist: artist) {
                 best = hit
                 break
@@ -389,8 +428,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         }
         let client = ClientPool.shared.client(candidate)
         for kw in searchQueries(for: candidate, title: title, artist: artist) {
-            let songs = try client.search(kw, limit: 12)
-            if songs.isEmpty { continue }
+            guard let songs = try? client.search(kw, limit: 12), !songs.isEmpty else { continue }
             if let exact = songs.first(where: {
                 norm($0.title) == nt && (na.isEmpty || norm($0.artist) == na)
             }) {
@@ -406,59 +444,20 @@ final class Bridge: NSObject, WKScriptMessageHandler {
     private func resolvePlayback(sid: String, title: String, artist: String, source: String,
                                  workers: Int) throws -> (result: PlayResult, source: String, id: String) {
         let preferredSource = SoundSource.find(source)?.id ?? "vipp3"
-        var candidates = [preferredSource]
-        for s in ["vipp3", "aac", "33ve"] where !candidates.contains(s) {
-            candidates.append(s)
+        // 先直连主源，避免成功时仍在后台白跑其它音源搜索
+        if let first = try? resolveAudio(sid: sid, title: title, artist: artist,
+                                         source: preferredSource, candidate: preferredSource),
+           first.result.ok {
+            return (first.result, preferredSource, first.id)
         }
-        if workers == 1 {
-            for candidate in candidates {
-                if let result = try? resolveAudio(sid: sid, title: title, artist: artist,
-                                                  source: preferredSource, candidate: candidate), result.result.ok {
-                    return (result.result, candidate, result.id)
-                }
+        let fallbackCandidates = ["vipp3", "aac", "33ve"].filter { $0 != preferredSource }
+        for candidate in fallbackCandidates {
+            if let result = try? resolveAudio(sid: sid, title: title, artist: artist,
+                                              source: preferredSource, candidate: candidate),
+               result.result.ok {
+                return (result.result, candidate, result.id)
             }
-            throw PipiError.message("没有找到可播放的音源")
         }
-
-        let tasks = OperationQueue()
-        tasks.maxConcurrentOperationCount = workers
-        tasks.qualityOfService = .userInitiated
-        let condition = NSCondition()
-        var remaining = candidates.count
-        var preferredPending = true
-        var preferred: (result: PlayResult, id: String)?
-        var fallback: (result: PlayResult, source: String, id: String)?
-        var graceDeadline: Date?
-        let timeout = Date().addingTimeInterval(70)
-        let operations = candidates.map { candidate -> BlockOperation in
-            let operation = BlockOperation {
-                let result = try? self.resolveAudio(sid: sid, title: title, artist: artist,
-                                                    source: preferredSource, candidate: candidate)
-                condition.lock()
-                if candidate == preferredSource {
-                    preferredPending = false
-                    if let result = result, result.result.ok { preferred = result }
-                } else if let result = result, result.result.ok, fallback == nil {
-                    fallback = (result.result, candidate, result.id)
-                    graceDeadline = Date().addingTimeInterval(0.35)
-                }
-                remaining -= 1
-                condition.signal()
-                condition.unlock()
-            }
-            operation.queuePriority = candidate == preferredSource ? .veryHigh : candidate == "vipp3" ? .high : .normal
-            return operation
-        }
-        tasks.addOperations(operations, waitUntilFinished: false)
-        defer { tasks.cancelAllOperations() }
-        condition.lock()
-        defer { condition.unlock() }
-        while preferred == nil, remaining > 0, fallback == nil || preferredPending {
-            let deadline = min(timeout, graceDeadline ?? timeout)
-            if !condition.wait(until: deadline) { break }
-        }
-        if let preferred = preferred { return (preferred.result, preferredSource, preferred.id) }
-        if let fallback = fallback { return fallback }
         throw PipiError.message("没有找到可播放的音源")
     }
 
@@ -483,8 +482,10 @@ final class Bridge: NSObject, WKScriptMessageHandler {
                 return ["ok": true, "task": taskId, "source": losslessSource, "name": saved, "lossless": true]
             }
             if let url = LosslessDownload.resolve(source: candidate, id: id, quality: "320") {
+                let pathExt = url.pathExtension.lowercased()
+                let ext = ["mp3", "m4a", "flac", "wav", "aac", "ogg"].contains(pathExt) ? pathExt : "mp3"
                 let saved = try beginDownload(taskId: taskId, url: url.absoluteString,
-                                              name: safeName(stem) + ".mp3", workers: workers, cover: cover,
+                                              name: safeName(stem) + "." + ext, workers: workers, cover: cover,
                                               coverTrack: (id, losslessSource),
                                               lyricTrack: (losslessSource, "", ""))
                 return ["ok": true, "task": taskId, "source": losslessSource, "name": saved, "lossless": false]
@@ -651,8 +652,18 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         let path = downloadsDir.appendingPathComponent(base)
         lock.lock()
         defer { lock.unlock() }
-        let cover = path.appendingPathExtension("cover.jpg")
-        if FileManager.default.fileExists(atPath: cover.path) { try FileManager.default.removeItem(at: cover) }
+        let stem = path.deletingPathExtension()
+        let extras = [
+            path.appendingPathExtension("cover.jpg"),
+            stem.appendingPathExtension("lrc"),
+            stem.appendingPathExtension("LRC"),
+            path.appendingPathExtension("lrc"),
+        ]
+        for extra in extras {
+            if FileManager.default.fileExists(atPath: extra.path) {
+                try? FileManager.default.removeItem(at: extra)
+            }
+        }
         if FileManager.default.fileExists(atPath: path.path) { try FileManager.default.removeItem(at: path) }
     }
 

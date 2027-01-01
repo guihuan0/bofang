@@ -22,6 +22,8 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
         let appearance = UserDefaults.standard.string(forKey: "pipi.appearance") ?? "system"
         applyAppearance(appearance)
         bridge.onAppearance = { [weak self] mode in self?.applyAppearance(mode) }
+        bridge.onShareFiles = { [weak self] urls in self?.presentShareSheet(urls: urls) }
+        bridge.onSharePicker = { [weak self] urls in self?.presentSharePicker(urls: urls) }
         view.backgroundColor = UIColor { traits in
             if traits.userInterfaceStyle == .dark {
                 return UIColor(red: 0.082, green: 0.071, blue: 0.063, alpha: 1)
@@ -77,6 +79,42 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
         ])
 
         loadUI()
+    }
+
+    private func presentShareSheet(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let presenter = presentedViewController ?? self
+        let vc = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+        if let pop = vc.popoverPresentationController {
+            pop.sourceView = presenter.view
+            pop.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY,
+                                    width: 1, height: 1)
+            pop.permittedArrowDirections = []
+        }
+        presenter.present(vc, animated: true)
+    }
+
+    private func presentSharePicker(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let presenter = presentedViewController ?? self
+        let sheet = UIAlertController(title: "选择要分享的歌曲文件", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "分享全部（\(urls.count) 首）", style: .default) { [weak self] _ in
+            self?.presentShareSheet(urls: urls)
+        })
+        for url in urls.prefix(20) {
+            let name = url.deletingPathExtension().lastPathComponent
+            sheet.addAction(UIAlertAction(title: name, style: .default) { [weak self] _ in
+                self?.presentShareSheet(urls: [url])
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = presenter.view
+            pop.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY,
+                                    width: 1, height: 1)
+            pop.permittedArrowDirections = []
+        }
+        presenter.present(sheet, animated: true)
     }
 
     private func applyAppearance(_ mode: String) {

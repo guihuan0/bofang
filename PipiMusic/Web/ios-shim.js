@@ -430,8 +430,8 @@
       });
     }
 
-    if (path === '/api/download/open') {
-      return Promise.resolve({ ok: false, error: 'iOS 没有文件夹概念' });
+    if (path === '/api/download/open' || path === '/api/download/share') {
+      return call('shareDownload', body.name || '');
     }
 
     if (path === '/api/status') {
