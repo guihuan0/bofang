@@ -22,7 +22,9 @@ final class Bridge: NSObject, WKScriptMessageHandler {
                                          completionHandler: nil)
     }
     static var nowPlayingIconURL: URL? {
-        Bundle.main.url(forResource: "AppIcon60x60@3x", withExtension: "png")
+        Bundle.main.url(forResource: "AppIcon1024", withExtension: "png")
+            ?? Bundle.main.url(forResource: "AppIcon1024", withExtension: "png", subdirectory: "Web")
+            ?? Bundle.main.url(forResource: "AppIcon60x60@3x", withExtension: "png")
             ?? Bundle.main.url(forResource: "AppIcon60x60@3x", withExtension: "png", subdirectory: "Web")
     }
 

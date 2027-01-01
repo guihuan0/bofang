@@ -25,15 +25,17 @@ final class NativePlayer {
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private lazy var artwork: MPMediaItemArtwork? = {
         guard let url = Bridge.nowPlayingIconURL, let image = UIImage(contentsOfFile: url.path) else { return nil }
-        let bounds = CGRect(origin: .zero, size: image.size)
+        let side = min(600, max(image.size.width, image.size.height))
+        let targetSize = CGSize(width: side, height: side)
         let format = UIGraphicsImageRendererFormat()
-        format.opaque = false
-        format.scale = image.scale
-        let circular = UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
-            UIBezierPath(ovalIn: bounds).addClip()
-            image.draw(in: bounds)
+        format.opaque = true
+        format.scale = 1
+        let square = UIGraphicsImageRenderer(size: targetSize, format: format).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: targetSize))
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
-        return MPMediaItemArtwork(boundsSize: circular.size) { _ in circular }
+        return MPMediaItemArtwork(boundsSize: square.size) { _ in square }
     }()
 
     init(emit: @escaping (String, [String: Any]) -> Void) {
