@@ -56,7 +56,7 @@
     favs: [],
     mode: 'sequential',
     visible: false,
-    source: '33ve',
+    source: 'vipp3',
     sources: [],
   };
   let lastSearchResults = [];
@@ -183,7 +183,7 @@
     api('/api/sources')
       .then((res) => {
         state.sources = res.items || [];
-        state.source = res.default || '33ve';
+        state.source = res.default || 'vipp3';
         renderSources();
       })
       .catch(() => {});
@@ -212,7 +212,7 @@
   }
 
   function currentSource() {
-    return state.source || '33ve';
+    return state.source || 'vipp3';
   }
 
   // ---------------------------------------------------------- 下载
@@ -254,7 +254,7 @@
           elSideTip.textContent = '下载失败';
           return;
         }
-        toast(res.lossless ? '正在下载无损 FLAC' : '正在从 33ve 下载');
+        toast(res.lossless ? '正在下载无损 FLAC' : '正在下载音频');
         pollDownload(res.task, key, upgradeTrack);
       })
       .catch((e) => {

@@ -109,9 +109,9 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         do {
             switch cmd {
             case "sources":
-                let ordered = SoundSource.all.filter { $0.id == "33ve" } + SoundSource.all.filter { $0.id != "33ve" }
+                let ordered = SoundSource.all.filter { $0.id == "vipp3" } + SoundSource.all.filter { $0.id != "vipp3" }
                 let list = ordered.map { ["id": $0.id, "label": $0.label] }
-                reply(reqId, ok: true, ["items": list, "default": "33ve"])
+                reply(reqId, ok: true, ["items": list, "default": "vipp3"])
 
             case "search":
                 let kw = argStr(args, 0)
@@ -167,9 +167,15 @@ final class Bridge: NSObject, WKScriptMessageHandler {
                 let artist = argStr(args, 1)
                 let source = argStr(args, 2)
                 let client = ClientPool.shared.client(source)
-                let kw = artist.isEmpty ? title : "\(title) \(artist)"
-                let items = try client.search(kw, limit: 8)
-                if let hit = pickBest(items, title: title, artist: artist) {
+                var hit: SongItem?
+                for kw in searchQueries(for: client.source.id, title: title, artist: artist) {
+                    let items = try client.search(kw, limit: 12)
+                    if let best = pickBest(items, title: title, artist: artist) {
+                        hit = best
+                        break
+                    }
+                }
+                if let hit = hit {
                     reply(reqId, ok: true, ["ok": true, "song": hit.dict])
                 } else {
                     reply(reqId, ok: true, ["ok": false, "error": "本站没搜到这首歌"])
@@ -250,11 +256,34 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         return nil
     }
 
+    private static let genericArtists: Set<String> = [
+        "dj", "未知", "群星", "佚名", "网络歌手", "unknown", "various artists", "本地文件", ""
+    ]
+
+    private func searchQueries(for candidate: String, title: String, artist: String) -> [String] {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return [] }
+        if candidate == "vipp3" || candidate == "aac" {
+            return [t]
+        }
+        if !Self.genericArtists.contains(a.lowercased()) && a.count > 1 {
+            return ["\(t) \(a)", t]
+        }
+        return [t]
+    }
+
     private func lyricSearch(title: String, artist: String, source: String) throws -> [String: Any] {
         let client = ClientPool.shared.client(source)
-        let kw = (artist.isEmpty ? title : "\(title) \(artist)")
-        let items = try client.search(kw, limit: 8)
-        guard let best = pickBest(items, title: title, artist: artist) else {
+        var best: SongItem?
+        for kw in searchQueries(for: client.source.id, title: title, artist: artist) {
+            let items = try client.search(kw, limit: 12)
+            if let hit = pickBest(items, title: title, artist: artist) {
+                best = hit
+                break
+            }
+        }
+        guard let best = best else {
             return ["found": false, "lines": [] as [[String: Any]]]
         }
         let r = try client.playURL(id: best.id)
@@ -353,28 +382,38 @@ final class Bridge: NSObject, WKScriptMessageHandler {
     private func matchingSongID(sid: String, title: String, artist: String,
                                 source: String, candidate: String) throws -> String {
         if candidate == source, !sid.isEmpty { return sid }
-        let titleKey = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let artistKey = artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !titleKey.isEmpty else {
+        let nt = norm(title)
+        let na = norm(artist)
+        guard !nt.isEmpty else {
             throw PipiError.message("缺少歌名，无法匹配音源")
         }
-        let songs = try ClientPool.shared.client(candidate).search("\(title) \(artist)", limit: 8)
-        guard let match = songs.first(where: {
-            $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == titleKey &&
-            (artistKey.isEmpty || $0.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == artistKey)
-        }) else { throw PipiError.message("该音源没有找到同一首歌") }
-        return match.id
+        let client = ClientPool.shared.client(candidate)
+        for kw in searchQueries(for: candidate, title: title, artist: artist) {
+            let songs = try client.search(kw, limit: 12)
+            if songs.isEmpty { continue }
+            if let exact = songs.first(where: {
+                norm($0.title) == nt && (na.isEmpty || norm($0.artist) == na)
+            }) {
+                return exact.id
+            }
+            if let best = pickBest(songs, title: title, artist: artist) {
+                return best.id
+            }
+        }
+        throw PipiError.message("该音源没有找到同一首歌")
     }
 
     private func resolvePlayback(sid: String, title: String, artist: String, source: String,
                                  workers: Int) throws -> (result: PlayResult, source: String, id: String) {
-        let source = SoundSource.find(source)?.id ?? "vipp3"
-        let candidates = ["33ve"] + (source == "33ve" ? [] : [source])
-            + SoundSource.all.map(\.id).filter { $0 != "33ve" && $0 != source }
+        let preferredSource = SoundSource.find(source)?.id ?? "vipp3"
+        var candidates = [preferredSource]
+        for s in ["vipp3", "aac", "33ve"] where !candidates.contains(s) {
+            candidates.append(s)
+        }
         if workers == 1 {
             for candidate in candidates {
                 if let result = try? resolveAudio(sid: sid, title: title, artist: artist,
-                                                  source: source, candidate: candidate), result.result.ok {
+                                                  source: preferredSource, candidate: candidate), result.result.ok {
                     return (result.result, candidate, result.id)
                 }
             }
@@ -394,9 +433,9 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         let operations = candidates.map { candidate -> BlockOperation in
             let operation = BlockOperation {
                 let result = try? self.resolveAudio(sid: sid, title: title, artist: artist,
-                                                    source: source, candidate: candidate)
+                                                    source: preferredSource, candidate: candidate)
                 condition.lock()
-                if candidate == "33ve" {
+                if candidate == preferredSource {
                     preferredPending = false
                     if let result = result, result.result.ok { preferred = result }
                 } else if let result = result, result.result.ok, fallback == nil {
@@ -407,7 +446,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
                 condition.signal()
                 condition.unlock()
             }
-            operation.queuePriority = candidate == "33ve" ? .veryHigh : candidate == source ? .high : .normal
+            operation.queuePriority = candidate == preferredSource ? .veryHigh : candidate == "vipp3" ? .high : .normal
             return operation
         }
         tasks.addOperations(operations, waitUntilFinished: false)
@@ -418,7 +457,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             let deadline = min(timeout, graceDeadline ?? timeout)
             if !condition.wait(until: deadline) { break }
         }
-        if let preferred = preferred { return (preferred.result, "33ve", preferred.id) }
+        if let preferred = preferred { return (preferred.result, preferredSource, preferred.id) }
         if let fallback = fallback { return fallback }
         throw PipiError.message("没有找到可播放的音源")
     }
@@ -435,33 +474,49 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         let losslessSource = source == "aac" ? "aac" : "vipp3"
         if let candidate = SoundSource.find(losslessSource),
            let id = try? matchingSongID(sid: sid, title: title, artist: artist,
-                                        source: source, candidate: losslessSource),
-           let url = LosslessDownload.resolve(source: candidate, id: id) {
-            let saved = try beginDownload(taskId: taskId, url: url.absoluteString,
-                                          name: safeName(stem) + ".flac", workers: workers, cover: cover,
-                                          coverTrack: (id, losslessSource))
-            return ["ok": true, "task": taskId, "source": losslessSource, "name": saved, "lossless": true]
+                                        source: source, candidate: losslessSource) {
+            if let url = LosslessDownload.resolve(source: candidate, id: id, quality: "flac") {
+                let saved = try beginDownload(taskId: taskId, url: url.absoluteString,
+                                              name: safeName(stem) + ".flac", workers: workers, cover: cover,
+                                              coverTrack: (id, losslessSource),
+                                              lyricTrack: (losslessSource, "", ""))
+                return ["ok": true, "task": taskId, "source": losslessSource, "name": saved, "lossless": true]
+            }
+            if let url = LosslessDownload.resolve(source: candidate, id: id, quality: "320") {
+                let saved = try beginDownload(taskId: taskId, url: url.absoluteString,
+                                              name: safeName(stem) + ".mp3", workers: workers, cover: cover,
+                                              coverTrack: (id, losslessSource),
+                                              lyricTrack: (losslessSource, "", ""))
+                return ["ok": true, "task": taskId, "source": losslessSource, "name": saved, "lossless": false]
+            }
         }
 
-        let audio: PlayResult
-        do {
-            audio = try resolveAudio(sid: sid, title: title, artist: artist,
-                                     source: source, candidate: "33ve").result
-        } catch {
-            throw PipiError.message("33ve 下载失败：\(error.localizedDescription)")
+        var fallbacks = [source]
+        for s in ["vipp3", "aac", "33ve"] where !fallbacks.contains(s) {
+            fallbacks.append(s)
         }
-        guard audio.ok else { return ["ok": false, "error": "33ve 下载失败：\(audio.error)"] }
+        for fbSource in fallbacks {
+            guard SoundSource.find(fbSource) != nil,
+                  let resolved = try? resolveAudio(sid: sid, title: title, artist: artist,
+                                                   source: source, candidate: fbSource),
+                  resolved.result.ok, !resolved.result.url.isEmpty else { continue }
+            let audio = resolved.result
+            let pathExt = URL(string: audio.url)?.pathExtension.lowercased() ?? ""
+            let ext = ["mp3", "m4a", "flac", "wav", "aac", "ogg"].contains(pathExt) ? pathExt : "mp3"
+            let saved = try beginDownload(taskId: taskId, url: audio.url,
+                                          name: safeName(stem) + "." + ext, workers: workers,
+                                          cover: cover.isEmpty ? audio.cover : cover,
+                                          coverTrack: (resolved.id, fbSource),
+                                          lyricTrack: (fbSource, audio.lkid, audio.lrc))
+            return ["ok": true, "task": taskId, "source": fbSource, "name": saved, "lossless": false]
+        }
 
-        let pathExt = URL(string: audio.url)?.pathExtension.lowercased() ?? ""
-        let ext = ["mp3", "m4a", "flac", "wav", "aac", "ogg"].contains(pathExt) ? pathExt : "mp3"
-        let saved = try beginDownload(taskId: taskId, url: audio.url,
-                                      name: safeName(stem) + "." + ext, workers: workers,
-                                      cover: cover.isEmpty ? audio.cover : cover, coverTrack: nil)
-        return ["ok": true, "task": taskId, "source": "33ve", "name": saved]
+        return ["ok": false, "error": "找不到这首歌的下载地址"]
     }
 
     private func beginDownload(taskId: String, url: String, name: String, workers: Int,
-                               cover: String, coverTrack: (id: String, source: String)?) throws -> String {
+                               cover: String, coverTrack: (id: String, source: String)?,
+                               lyricTrack: (source: String, lkid: String, lrc: String)? = nil) throws -> String {
         guard let url = URL(string: url), ["http", "https"].contains(url.scheme ?? "") else {
             throw PipiError.message("下载地址非法")
         }
@@ -512,10 +567,22 @@ final class Bridge: NSObject, WKScriptMessageHandler {
                 }
                 try FileManager.default.moveItem(at: tmp, to: dest)
                 self.mediaQueue.async { [weak self] in
-                    let remote = cover.isEmpty ? coverTrack.flatMap {
-                        try? ClientPool.shared.client($0.source).playURL(id: $0.id).cover
-                    } ?? "" : cover
+                    let fetched = (cover.isEmpty || (lyricTrack?.lkid.isEmpty == true && lyricTrack?.lrc.isEmpty == true))
+                        ? coverTrack.flatMap { try? ClientPool.shared.client($0.source).playURL(id: $0.id) }
+                        : nil
+                    let remote = cover.isEmpty ? (fetched?.cover ?? "") : cover
                     self?.saveDownloadCover(remote, audio: dest)
+                    if let lt = lyricTrack {
+                        let lkid = lt.lkid.isEmpty ? (fetched?.lkid ?? "") : lt.lkid
+                        let inline = lt.lrc.isEmpty ? (fetched?.lrc ?? "") : lt.lrc
+                        let text = ClientPool.shared.client(lt.source).lyricText(lkid: lkid, inline: inline)
+                        if !text.isEmpty {
+                            let lrcURL = dest.deletingPathExtension().appendingPathExtension("lrc")
+                            if !FileManager.default.fileExists(atPath: lrcURL.path) {
+                                try? text.write(to: lrcURL, atomically: true, encoding: .utf8)
+                            }
+                        }
+                    }
                 }
                 self.dlJobs[taskId] = ["status": "done", "done": size, "total": size,
                                        "percent": 100.0, "name": dest.lastPathComponent, "error": ""]

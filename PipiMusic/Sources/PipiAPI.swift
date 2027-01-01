@@ -254,6 +254,17 @@ final class PipiClient {
             }
         }
 
+        // 33ve / aac.cx：<a class="url" title="歌手 - 歌名">（部分模板未闭合 <a>，会混入后面的 mv 链接）
+        if title.isEmpty, let titleAttr = firstMatch("class=\"url\"[^>]*title=\"([^\"]+)\"", in: block) {
+            let raw = clean(titleAttr)
+            if let r = raw.range(of: " - ") {
+                artist = String(raw[raw.startIndex..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+                title = String(raw[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+            } else {
+                title = raw
+            }
+        }
+
         // 33ve / aac.cx：<a class="url">歌手 - 歌名</a>
         if title.isEmpty, let urlText = firstMatch("class=\"url\"[^>]*>(.*?)</a>", in: block) {
             let raw = clean(urlText)
@@ -263,6 +274,9 @@ final class PipiClient {
             } else {
                 title = raw
             }
+            title = title.replacingOccurrences(of: "\\s*mv$", with: "",
+                                               options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         // vipp3：<div class="name"><a>歌手《歌名》[MP3_LRC]</a>
@@ -361,21 +375,18 @@ final class PipiClient {
             return PlayResult(ok: false, url: "", cover: cover, lkid: "", lrc: "", error: err)
         }
 
-        var url = ""
-        var lrc = ""
+        let rawURL = (json["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lrc = (json["lrc"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lkidStr = (json["lkid"] as? NSNumber).map { $0.intValue == 0 ? "" : "\($0.intValue)" } ?? ""
 
-        if source.plain {
-            url = (json["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            lrc = json["lrc"] as? String ?? ""
-        } else {
-            if let hex = json["url"] as? String,
-               let key = AESECB.dataFromHex(PipiClient.AES_KEY_HEX) {
-                url = AESECB.decrypt(hex: hex, key: key) ?? ""
-            }
+        var url = ""
+        if rawURL.hasPrefix("http://") || rawURL.hasPrefix("https://") {
+            url = rawURL
+        } else if !rawURL.isEmpty, let key = AESECB.dataFromHex(PipiClient.AES_KEY_HEX) {
+            url = AESECB.decrypt(hex: rawURL, key: key) ?? ""
         }
         if url.isEmpty {
-            return PlayResult(ok: false, url: "", cover: cover, lkid: lkidStr, lrc: "",
+            return PlayResult(ok: false, url: "", cover: cover, lkid: lkidStr, lrc: lrc,
                               error: "链接解析失败")
         }
         return PlayResult(ok: true, url: url, cover: cover, lkid: lkidStr, lrc: lrc, error: "")
@@ -383,18 +394,31 @@ final class PipiClient {
 
     // MARK: - 歌词
 
-    func lyric(lkid: String, inline: String = "") throws -> [LyricLine] {
-        if !inline.isEmpty { return LRCParser.parse(inline) }
-        guard !lkid.isEmpty else { return [] }
+    func lyricText(lkid: String, inline: String = "") -> String {
+        let trimmed = inline.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            guard let (body, _) = try? get(trimmed, referer: source.base + "/") else { return "" }
+            if let data = body.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let lrc = json["lrc"] as? String {
+                return lrc
+            }
+            return body
+        }
+        if !trimmed.isEmpty { return trimmed }
+        guard !lkid.isEmpty else { return "" }
 
         let urlStr = "https://js.eev3.com/lrc.php?cid=\(lkid)"
-        guard let (body, _) = try? get(urlStr, referer: source.base + "/") else { return [] }
+        guard let (body, _) = try? get(urlStr, referer: source.base + "/") else { return "" }
         guard let data = body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return []
+            return ""
         }
-        let lrc = json["lrc"] as? String ?? ""
-        return LRCParser.parse(lrc)
+        return json["lrc"] as? String ?? ""
+    }
+
+    func lyric(lkid: String, inline: String = "") throws -> [LyricLine] {
+        return LRCParser.parse(lyricText(lkid: lkid, inline: inline))
     }
 
     // MARK: - 榜单

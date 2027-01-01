@@ -19,13 +19,13 @@ enum LosslessDownload {
         }
     }
 
-    static func resolve(source: SoundSource, id: String) -> URL? {
+    static func resolve(source: SoundSource, id: String, quality: String = "flac") -> URL? {
         guard source.id == "vipp3" || source.id == "aac", !id.isEmpty,
               var parts = URLComponents(string: source.base + "/plug/down.php") else { return nil }
         parts.queryItems = [
             URLQueryItem(name: "ac", value: "music"),
             URLQueryItem(name: "id", value: id),
-            URLQueryItem(name: "k", value: "flac"),
+            URLQueryItem(name: "k", value: quality),
         ]
         guard let endpoint = parts.url else { return nil }
         let config = URLSessionConfiguration.ephemeral
@@ -34,13 +34,15 @@ enum LosslessDownload {
         let session = URLSession(configuration: config, delegate: Redirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: endpoint, timeoutInterval: 5)
+        request.setValue("\(source.base)/mp3/\(id).html", forHTTPHeaderField: "Referer")
         request.setValue("down_mima=ok", forHTTPHeaderField: "Cookie")
         request.setValue("bytes=0-15", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.setValue(PipiClient.USER_AGENT, forHTTPHeaderField: "User-Agent")
         guard let (data, response) = fetch(request, session: session),
               [200, 206].contains(response.statusCode),
-              data.starts(with: [0x66, 0x4c, 0x61, 0x43]),
+              !data.isEmpty,
+              (quality != "flac" || data.starts(with: [0x66, 0x4c, 0x61, 0x43])),
               let url = response.url, url.scheme == "https",
               let host = url.host, host == "kuwo.cn" || host.hasSuffix(".kuwo.cn") else { return nil }
         return url
